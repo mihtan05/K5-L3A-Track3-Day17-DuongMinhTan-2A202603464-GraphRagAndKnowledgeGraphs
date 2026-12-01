@@ -174,7 +174,8 @@ def _openai(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str,
     client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None)
     resp = client.chat.completions.create(
         # Newer OpenAI models take max_completion_tokens and reject a custom temperature.
-        model=model, max_completion_tokens=max_tokens,
+        # Reasoning models (o-series, many OpenRouter models) spend completion tokens on thinking too.
+        model=model, max_completion_tokens=max(max_tokens, THINKING_FLOOR),
         messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
     u = resp.usage
     return resp.choices[0].message.content or "", u.prompt_tokens, u.completion_tokens
@@ -185,12 +186,23 @@ def _claude_cli(model: str, system: str, prompt: str, max_tokens: int) -> tuple[
     # --system-prompt replaces Claude Code's coding-agent prompt: without it the model, given no
     # context (closed_book), answers with grep tool calls over the lab folder instead of text.
     # Running in the temp dir keeps the lab's own files and instructions out of the session.
+    import shutil
     import tempfile
 
-    out = subprocess.run(
-        ["claude", "-p", "--model", model, "--output-format", "text", "--tools", "",
-         "--system-prompt", system],
-        input=prompt, capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir())
+    # Windows: `claude` is a .CMD shim (needs the full path), and cmd.exe cuts multi-line
+    # arguments at the first newline, so the system prompt goes through a file.
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False) as f:
+        f.write(system)
+    try:
+        out = subprocess.run(
+            [shutil.which("claude") or "claude", "-p", "--model", model, "--output-format", "text",
+             "--tools", "", "--system-prompt-file", f.name,
+             # skip user settings: their plugins/hooks otherwise leak text into every answer
+             "--setting-sources", "project"],
+            input=prompt, capture_output=True, text=True, encoding="utf-8", timeout=300,
+            cwd=tempfile.gettempdir())
+    finally:
+        os.unlink(f.name)
     if out.returncode != 0:
         raise RuntimeError(f"claude -p failed (exit {out.returncode}): {(out.stderr or out.stdout).strip()[-400:]}")
     text = out.stdout.strip()

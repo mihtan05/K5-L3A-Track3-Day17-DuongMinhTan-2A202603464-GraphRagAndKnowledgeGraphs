@@ -45,8 +45,63 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
         most ~max_chars, each piece keeping the same breadcrumb.
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
-    # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    lines = page["markdown"].splitlines()
+    title = page["title"]
+    path: list[tuple[int, str]] = []
+    sections: list[tuple[str, list[str]]] = []
+    current_body: list[str] = []
+    in_fence = False
+
+    def flush():
+        nonlocal current_body
+        body = "\n".join(current_body).strip()
+        if body:
+            breadcrumb = " > ".join([title] + [h for _, h in path])
+            sections.append((breadcrumb, current_body.copy()))
+        current_body = []
+
+    for line in lines:
+        if _FENCE.match(line.strip()):
+            in_fence = not in_fence
+            current_body.append(line)
+            continue
+        match = _HEADING.match(line) if not in_fence else None
+        if match:
+            flush()
+            level, heading = len(match.group(1)), match.group(2).strip()
+            if level == 1:
+                path = []
+            else:
+                while path and path[-1][0] >= level:
+                    path.pop()
+                path.append((level, heading))
+        else:
+            current_body.append(line)
+    flush()
+
+    out = []
+    for breadcrumb, body_lines in sections:
+        body = "\n".join(body_lines).strip()
+        pieces, current = [], []
+        for paragraph in re.split(r"\n\s*\n", body):
+            paragraph = paragraph.strip()
+            if not paragraph:
+                continue
+            if current and len("\n\n".join(current)) + 2 + len(paragraph) > max_chars:
+                pieces.append("\n\n".join(current))
+                current = []
+            while len(paragraph) > max_chars:
+                if current:
+                    pieces.append("\n\n".join(current)); current = []
+                pieces.append(paragraph[:max_chars])
+                paragraph = paragraph[max_chars:]
+            if paragraph:
+                current.append(paragraph)
+        if current:
+            pieces.append("\n\n".join(current))
+        for piece in pieces:
+            out.append(_chunk(page, len(out), breadcrumb, f"{breadcrumb}\n\n{piece}"))
+    return out
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:
